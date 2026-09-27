@@ -14,7 +14,7 @@ const Cards = ({ children }) => {
         <div className='cards'>
             {videos.map((val, idx) => {
                 return <div className='singleCard' key={idx} onClick={() => navigate(`/watch/${val.id}`)}>
-                    <img width={220} height={133.093017578125} src={val.thumbnail} alt="image" />
+                    <img className='cardThumb' width={220} height={133.093017578125} src={val.thumbnail} alt="image" />
                     <div className='singleCardDiv'>
                         <img className='profile' src={val.profile} alt="pr" />
                         <p className='divTitle'>{val.title}</p>

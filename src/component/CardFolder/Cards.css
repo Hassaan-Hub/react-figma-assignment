@@ -68,3 +68,83 @@
     color: #FFFFFF;
     padding-left: 10px;
 }
+
+
+@media (max-width: 767px) {
+
+    /* keep the feed clear of the fixed mobile bottom tab bar */
+    .cardMain{
+        padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .cards{
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: flex-start;
+        gap: 24px;
+        margin-top: 12px;
+        padding: 0 12px;
+    }
+
+    .singleCard{
+        display: grid;
+        grid-template-columns: 36px minmax(0, 1fr);
+        column-gap: 10px;
+        align-content: start;
+        width: 100%;
+        height: auto;
+    }
+
+    .cardThumb{
+        grid-column: 1 / -1;
+        display: block;
+        width: 100%;
+        height: auto;
+        aspect-ratio: 16 / 9;
+        object-fit: cover;
+        border-radius: 10px;
+    }
+
+    /* let the avatar + title join the parent grid so the metadata
+       can sit beside the avatar instead of below it */
+    .singleCardDiv{
+        display: contents;
+    }
+
+    .profile{
+        grid-column: 1;
+        grid-row: 2 / span 2;
+        align-self: start;
+        width: 36px;
+        height: 36px;
+        margin-top: 10px;
+    }
+
+    .divTitle{
+        grid-column: 2;
+        grid-row: 2;
+        padding-top: 10px;
+        font-size: 15px;
+        line-height: 20px;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+    }
+
+    .singleCardDiv2{
+        grid-column: 2;
+        grid-row: 3;
+        justify-content: flex-start;
+        width: auto;
+        height: auto;
+        padding-left: 0;
+    }
+
+    .divViews,
+    .divAuthor{
+        padding-left: 0;
+        font-size: 12px;
+        line-height: 18px;
+    }
+}
