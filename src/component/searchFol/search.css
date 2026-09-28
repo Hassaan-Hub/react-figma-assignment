@@ -45,3 +45,23 @@
 .para{
     font-size: 13px;
 }
+
+
+@media (max-width: 767px) {
+
+    /* single-column feed, kept clear of the fixed mobile bottom tab bar */
+    .srchMain{
+        gap: 24px;
+        padding: 12px;
+        padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+    }
+
+    /* the desktop 220px thumbnail becomes a full-width 16:9 banner on top */
+    .srchThumb{
+        width: 100%;
+        height: auto;
+        aspect-ratio: 16 / 9;
+        object-fit: cover;
+        border-radius: 10px;
+    }
+}

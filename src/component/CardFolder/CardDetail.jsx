@@ -1,28 +1,118 @@
-import React, { useContext, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import React, { useContext, useEffect, useRef, useState } from 'react'
+import { useParams, Link } from 'react-router-dom'
 import { CardsDataContext } from '../../Context/CardsDataContextProvider'
+import useLocalState from './useLocalState'
+import SaveModal from './SaveModal'
+import CommentsSheet, { AddComment, CommentRow } from './CommentsSheet'
 
 const FALLBACK = {
-  title: "Video not found",
-  views: "0 Views",
-  time: "Just now",
-  author: "Unknown",
+  title: 'Video not found',
+  views: '0 Views',
+  time: 'Just now',
+  author: 'Unknown',
   thumbnail: null,
   profile: null,
   likes: 0,
   dislikes: 0,
-  followerCount: "0 Followers",
-  followChannelName: "Unknown",
-  description: "This video could not be found.",
-  comments: []
+  followerCount: '0 Followers',
+  followChannelName: 'Unknown',
+  description: 'This video could not be found.',
+  comments: [],
 }
+
+/* The dataset already carries its own unit words ("100K Views",
+   "705K Subscribers"). These helpers strip the trailing unit so a template can
+   put the word back in the right grammatical form without printing
+   "100K Views views" or doubling "subscribers". */
+const stripUnit = (value, unit) =>
+  String(value ?? '')
+    .replace(new RegExp(`\\s*${unit}\\.?\\s*$`, 'i'), '')
+    .trim()
+
+const SEED_PLAYLISTS = [
+  { id: 'watch-later', name: 'Watch later', videoIds: [] },
+  { id: 'favorites', name: 'Favorites', videoIds: [] },
+  { id: 'coding', name: 'Coding', videoIds: [] },
+  { id: 'music', name: 'Music', videoIds: [] },
+]
+
+const PILL_BODY =
+  'shrink-0 items-center justify-center gap-2 rounded-full bg-white/10 hover:bg-white/20 active:bg-white/25 text-white text-sm font-medium cursor-pointer transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white'
+
+/* icon-only square on mobile so the hit area stays 40px, labelled pill from md up */
+const PILL = `inline-flex w-10 h-10 md:w-auto md:h-9 md:px-4 ${PILL_BODY}`
+
+/* desktop-only labelled pill (display utilities are kept out of PILL_BODY so that
+   `hidden` here is never overridden by a competing display class) */
+const PILL_DESKTOP = `hidden md:inline-flex h-9 px-4 ${PILL_BODY}`
+
+const ICON_BTN =
+  'w-10 h-10 shrink-0 flex items-center justify-center rounded-full text-white cursor-pointer transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white'
 
 const CardDetail = () => {
   const videos = useContext(CardsDataContext)
   const { videoId } = useParams()
-  const [expanded, setExpanded] = useState(false)
-
   const video = videos.find((v) => String(v.id) === String(videoId))
+
+  /* derived before the hooks so a missing video still gets stable storage keys
+     and hook order never changes between renders */
+  const vid = video ? String(video.id) : 'none'
+  const channelKey = video ? String(video.followChannelName || video.author || 'unknown') : 'unknown'
+  const likeBase = Number(video?.likes) || 0
+
+  const [vote, setVote] = useLocalState(`settub:vote:${vid}`, { like: false, dislike: false })
+  const [subscribed, setSubscribed] = useLocalState(`settub:sub:${channelKey}`, false)
+  const [addedComments, setAddedComments] = useLocalState(`settub:comments:${vid}`, [])
+  const [commentLikes, setCommentLikes] = useLocalState(`settub:clikes:${vid}`, {})
+  const [playlists, setPlaylists] = useLocalState('settub:playlists', SEED_PLAYLISTS)
+
+  const [expanded, setExpanded] = useState(false)
+  const [saveOpen, setSaveOpen] = useState(false)
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [toast, setToast] = useState('')
+  const [controlsOn, setControlsOn] = useState(false)
+  const [playing, setPlaying] = useState(false)
+  const [autoplay, setAutoplay] = useState(true)
+  const [isMobile, setIsMobile] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches,
+  )
+
+  /* transient UI must not survive a jump to another video */
+  useEffect(() => {
+    setExpanded(false)
+    setSaveOpen(false)
+    setSheetOpen(false)
+    setToast('')
+    setControlsOn(false)
+    setPlaying(false)
+  }, [vid])
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)')
+    const onChange = (event) => setIsMobile(event.matches)
+
+    mq.addEventListener('change', onChange)
+
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  useEffect(() => {
+    if (!toast) return undefined
+
+    const timer = setTimeout(() => setToast(''), 2000)
+
+    return () => clearTimeout(timer)
+  }, [toast])
+
+  const hideTimer = useRef(null)
+
+  useEffect(() => () => clearTimeout(hideTimer.current), [])
+
+  const showControls = () => {
+    setControlsOn(true)
+    clearTimeout(hideTimer.current)
+    hideTimer.current = setTimeout(() => setControlsOn(false), 3000)
+  }
 
   if (!video) {
     return (
@@ -32,140 +122,516 @@ const CardDetail = () => {
     )
   }
 
-  const comments = video.comments && video.comments.length > 0
-    ? video.comments
-    : FALLBACK.comments
-
   const description = video.description || FALLBACK.description
+  const baseComments = Array.isArray(video.comments) ? video.comments : []
+  const comments = [...addedComments, ...baseComments]
+  const commentCount = comments.length
+  const likeCount = likeBase + (vote.like ? 1 : 0)
+  const viewsNumber = stripUnit(video.views, 'views')
+  const followerNumber = stripUnit(video.followerCount, 'subscribers')
+
+  const isSaved = playlists.some((p) => p.videoIds.includes(vid))
+  const savedCount = playlists.filter((p) => p.videoIds.includes(vid)).length
+  const latestComment = comments[0]
+
+  const toggleExpanded = () => setExpanded((v) => !v)
+
+  const toggleLike = () =>
+    setVote((v) => (v.like ? { like: false, dislike: false } : { like: true, dislike: false }))
+
+  const toggleDislike = () =>
+    setVote((v) => (v.dislike ? { like: false, dislike: false } : { like: false, dislike: true }))
+
+  const addComment = (text) => {
+    setAddedComments((list) => [
+      {
+        id: `you-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: 'You',
+        handle: '@you',
+        time: 'Just now',
+        text,
+        avatarColor: '#AE7AFF',
+      },
+      ...list,
+    ])
+  }
+
+  const toggleCommentLike = (commentId) =>
+    setCommentLikes((map) => {
+      const next = { ...map }
+
+      if (next[commentId]) delete next[commentId]
+      else next[commentId] = 1
+
+      return next
+    })
+
+  const togglePlaylist = (playlistId) =>
+    setPlaylists((list) =>
+      list.map((p) => {
+        if (p.id !== playlistId) return p
+
+        const has = p.videoIds.includes(vid)
+
+        return {
+          ...p,
+          videoIds: has ? p.videoIds.filter((v) => v !== vid) : [...p.videoIds, vid],
+        }
+      }),
+    )
+
+  const createPlaylist = (name) => {
+    const trimmed = name.trim()
+
+    if (!trimmed) return false
+    if (playlists.some((p) => p.name.toLowerCase() === trimmed.toLowerCase())) return false
+
+    setPlaylists((list) => [...list, { id: `pl-${Date.now()}`, name: trimmed, videoIds: [vid] }])
+
+    return true
+  }
+
+  const onShare = async () => {
+    const url = window.location.href
+
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: video.title, url })
+
+        return
+      } catch {
+        /* dismissed by the user: fall back to copying the link */
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(url)
+      setToast('Link copied')
+    } catch {
+      setToast('Copy failed')
+    }
+  }
+
+  /* static demo values: the player shows a sample seek position until real
+     playback state is wired up */
+  const elapsed = 35
+  const total = 18 * 60 + 28
+  const progress = `${((elapsed / total) * 100).toFixed(2)}%`
 
   return (
-    <div className='flex-1 overflow-y-auto p-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'>
-      <div className='max-w-[900px] mx-auto flex flex-col gap-4'>
+    <>
+      <div className='contents md:block md:flex-1 md:overflow-y-auto md:p-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'>
+        <div className='contents md:flex md:flex-col md:max-w-[900px] md:mx-auto md:gap-4'>
 
-        {/* Player block */}
-        <div className='relative w-full aspect-video rounded-2xl overflow-hidden flex items-center justify-center'>
-          <div className='absolute inset-0 bg-gradient-to-br from-teal-500/40 via-purple-500/40 to-pink-500/40'></div>
-          {video.thumbnail && (
-            <img src={video.thumbnail} alt="thumbnail" className='absolute inset-0 w-full h-full object-cover' />
-          )}
-          <span className='absolute top-3 left-3 z-10 bg-black/70 text-white text-xs font-semibold px-3 py-1 rounded-full'>
-            Part 1
-          </span>
-          <div className='w-[72px] h-[72px] rounded-full bg-black/40 backdrop-blur-sm flex items-center justify-center z-10 cursor-pointer'>
-            <i className="ri-play-fill text-white text-3xl"></i>
-          </div>
-          <h2 className='absolute bottom-6 left-5 z-10 text-white text-xl font-bold m-0'>
-            How to get started
-          </h2>
-          <div className='absolute bottom-0 left-0 right-0 h-[5px] bg-black/50 z-10'>
-            <div className='h-full w-2/5 bg-gray-200'></div>
-          </div>
-        </div>
+          {/* ---------------- Player ---------------- */}
+          <div
+            onClick={isMobile ? showControls : undefined}
+            className='order-1 md:order-1 sticky top-0 z-20 w-full shrink-0 aspect-video rounded-none bg-black overflow-hidden flex items-center justify-center select-none md:relative md:z-auto md:shrink md:rounded-2xl md:bg-transparent'
+          >
+            <div className='absolute inset-0 bg-gradient-to-br from-teal-500/40 via-purple-500/40 to-pink-500/40' />
+            {video.thumbnail && (
+              <img src={video.thumbnail} alt='' className='absolute inset-0 w-full h-full object-cover' />
+            )}
 
-        {/* Info card */}
-        <div className='bg-[#111111] border border-gray-800 rounded-2xl px-5 py-4'>
-          {/* Row 1: title + actions */}
-          <div className='flex items-start justify-between gap-4'>
-            <h1 className='text-white text-lg font-bold m-0 flex-1'>{video.title}</h1>
-            <div className='flex items-center gap-2.5 shrink-0'>
-              <div className='flex items-center gap-2.5 bg-[#1f1f1f] border border-gray-800 rounded-full px-4 py-2 text-white text-sm font-medium'>
-                <span className='inline-flex items-center gap-1.5'>
-                  <i className="ri-thumb-up-line"></i> {video.likes}
-                </span>
-                <span className='w-px h-5 bg-gray-700'></span>
-                <span className='inline-flex items-center gap-1.5'>
-                  <i className="ri-thumb-down-line"></i> {video.dislikes}
-                </span>
-              </div>
-              <button type="button" className='inline-flex items-center gap-2 bg-transparent text-white border border-gray-700 rounded-full px-4 py-2 text-sm cursor-pointer'>
-                <i className="ri-bookmark-line"></i>
-                <span>Save</span>
-              </button>
-              <button type="button" className='w-10 h-10 flex items-center justify-center bg-transparent text-white border border-gray-700 rounded-full cursor-pointer'>
-                <i className="ri-more-2-fill"></i>
-              </button>
-            </div>
-          </div>
-
-          {/* Row 2: meta */}
-          <div className='mt-2.5'>
-            <p className='text-gray-400 text-[13px] m-0'>109,067 Views • {video.time}</p>
-          </div>
-
-          <div className='h-px bg-gray-800 my-3.5'></div>
-
-          {/* Row 3: channel + follow */}
-          <div className='flex items-center justify-between'>
-            <div className='flex items-center gap-3'>
-              <img className='w-11 h-11 rounded-full object-cover' src={video.profile} alt="channel" />
-              <div className='flex flex-col'>
-                <p className='text-white text-[15px] font-bold m-0'>{video.followChannelName}</p>
-                <p className='text-gray-400 text-xs m-0'>{video.followerCount}</p>
-              </div>
-            </div>
-            <button type="button" className='inline-flex items-center gap-2 bg-[#AE7AFF] text-white border-none rounded-full px-5 py-2 text-sm font-semibold cursor-pointer shadow-[2px_4px_#38333F]'>
-              <i className="ri-user-add-line"></i>
-              <span>Subscribe</span>
-            </button>
-          </div>
-
-          <div className='h-px bg-gray-800 my-3.5'></div>
-
-          {/* Row 4: description */}
-          <div className='flex items-start gap-2'>
-            <p className={`text-gray-300 text-sm whitespace-pre-line flex-1 m-0 ${expanded ? '' : 'line-clamp-2'}`}>
-              {description}
-            </p>
-            <button
-              type="button"
-              className='bg-transparent border-none text-gray-400 text-xl cursor-pointer shrink-0'
-              onClick={() => setExpanded(!expanded)}
-              aria-label="expand description"
+            <span
+              className={`absolute top-2 left-2 z-10 bg-black/70 text-white text-xs font-medium px-2 py-0.5 rounded-full md:top-3 md:left-3 md:font-semibold md:px-3 md:py-1 transition-opacity duration-200 ${
+                isMobile && controlsOn ? 'opacity-0' : 'opacity-100'
+              }`}
             >
-              <i className={`ri-arrow-down-s-line ${expanded ? 'rotate-180' : ''}`}></i>
-            </button>
-          </div>
-        </div>
+              Part 1
+            </span>
 
-        {/* Comments card */}
-        <div className='bg-[#111111] border border-gray-800 rounded-2xl px-5 py-4'>
-          <h3 className='text-white text-lg font-bold mb-4 m-0'>5034 Comments</h3>
+            {/* poster play button: desktop always, mobile until the controls open */}
+            {(!isMobile || !controlsOn) && (
+              <button
+                type='button'
+                aria-label={playing ? 'Pause' : 'Play'}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  setPlaying((p) => !p)
+                }}
+                className={`w-14 h-14 md:w-[72px] md:h-[72px] rounded-full bg-black/40 backdrop-blur-sm flex items-center justify-center z-10 cursor-pointer active:scale-95 transition-transform duration-150 motion-reduce:transition-none md:active:scale-100 md:transition-none ${
+                  isMobile ? '' : 'active:scale-95'
+                }`}
+              >
+                <i
+                  className={`text-white text-2xl md:text-3xl ${
+                    playing ? 'ri-pause-fill' : 'ri-play-fill'
+                  }`}
+                  aria-hidden='true'
+                />
+              </button>
+            )}
 
-          <div className='flex items-center gap-3 mb-4'>
-            <img className='w-9 h-9 rounded-full object-cover shrink-0' src={video.profile} alt="you" />
-            <input
-              type="text"
-              className='flex-1 bg-[#1f1f1f] border border-gray-700 rounded-full px-4 py-2.5 text-white outline-none placeholder:text-gray-400'
-              placeholder='Add a comment'
-            />
-          </div>
+            {/* single progress bar: YouTube red on mobile, original bar on desktop */}
+            <div className='absolute bottom-0 left-0 right-0 h-[3px] z-20 bg-white/25 md:h-[5px] md:bg-black/50'>
+              <div
+                className='h-full bg-[#ff0033] md:bg-gray-200'
+                style={{ width: isMobile ? progress : '40%' }}
+              />
+              {isMobile && (
+                <span
+                  className='absolute -top-[4px] w-3 h-3 rounded-full bg-[#ff0033]'
+                  style={{ left: `calc(${progress} - 6px)` }}
+                />
+              )}
+            </div>
 
-          <div className='h-px bg-gray-800 my-3.5'></div>
+            {/* YouTube-style controls, mobile only, auto-hide after 3s */}
+            <div
+              className={`absolute inset-0 z-20 transition-opacity duration-200 motion-reduce:transition-none md:hidden ${
+                controlsOn ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
+            >
+              <div className='absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/50 to-transparent' />
+              <div className='absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/50 to-transparent' />
 
-          <div className='flex flex-col gap-5'>
-            {comments.map((c) => (
-              <div className='flex gap-3' key={c.id}>
-                <div
-                  className='w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0'
-                  style={{ backgroundColor: c.avatarColor || '#6b7280' }}
+              <div className='absolute top-1.5 right-2 flex items-center gap-1'>
+                <button
+                  type='button'
+                  onClick={() => setAutoplay((a) => !a)}
+                  aria-pressed={autoplay}
+                  aria-label='Autoplay'
+                  className='w-12 h-9 p-1.5 flex items-center rounded-full bg-white/30 cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white'
                 >
-                  {c.name.charAt(0)}
-                </div>
-                <div className='flex-1'>
-                  <div className='flex items-center gap-2.5 mb-1'>
-                    <span className='text-white text-sm font-bold'>{c.name}</span>
-                    <span className='text-gray-400 text-xs'>{c.time}</span>
-                    <span className='text-gray-400 text-xs'>{c.handle}</span>
-                  </div>
-                  <p className='text-gray-300 text-sm m-0'>{c.text}</p>
-                </div>
+                  <span
+                    className={`w-6 h-6 rounded-full bg-white transition-transform duration-150 motion-reduce:transition-none ${
+                      autoplay ? 'translate-x-3' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+                <button
+                  type='button'
+                  aria-label='Subtitles'
+                  className={`${ICON_BTN} w-8 h-8 bg-black/40`}
+                >
+                  <i className='ri-closed-captioning-line text-lg' aria-hidden='true' />
+                </button>
+                <button
+                  type='button'
+                  aria-label='Settings'
+                  className={`${ICON_BTN} w-8 h-8 bg-black/40`}
+                >
+                  <i className='ri-settings-3-line text-lg' aria-hidden='true' />
+                </button>
               </div>
-            ))}
-          </div>
-        </div>
 
+              <div className='absolute inset-0 flex items-center justify-center gap-3'>
+                <button
+                  type='button'
+                  aria-label='Previous'
+                  className='w-10 h-10 rounded-full bg-black/40 flex items-center justify-center text-white cursor-pointer active:scale-90 transition-transform duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white'
+                >
+                  <i className='ri-skip-back-fill text-xl' aria-hidden='true' />
+                </button>
+                <button
+                  type='button'
+                  aria-label={playing ? 'Pause' : 'Play'}
+                  onClick={() => setPlaying((p) => !p)}
+                  className='w-14 h-14 rounded-full bg-black/40 flex items-center justify-center text-white cursor-pointer active:scale-90 transition-transform duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white'
+                >
+                  <i
+                    className={playing ? 'ri-pause-fill text-4xl' : 'ri-play-fill text-4xl'}
+                    aria-hidden='true'
+                  />
+                </button>
+                <button
+                  type='button'
+                  aria-label='Next'
+                  className='w-10 h-10 rounded-full bg-black/40 flex items-center justify-center text-white cursor-pointer active:scale-90 transition-transform duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white'
+                >
+                  <i className='ri-skip-forward-fill text-xl' aria-hidden='true' />
+                </button>
+              </div>
+
+              <div className='absolute bottom-3 left-3 right-3 flex items-center justify-between'>
+                <span className='text-white text-xs'>0:35 / 18:28</span>
+                <button
+                  type='button'
+                  aria-label='Fullscreen'
+                  className='w-10 h-10 flex items-center justify-center text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white'
+                >
+                  <i className='ri-fullscreen-line text-lg' aria-hidden='true' />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* ------------- Info panel: mobile card, dissolves on desktop ------------- */}
+          <div
+            onClick={isMobile ? toggleExpanded : undefined}
+            className='order-2 mx-3 shrink-0 rounded-2xl bg-gradient-to-b from-[#1c1c1c] to-[#0f0f0f] p-3 cursor-pointer active:bg-white/5 md:contents md:cursor-default'
+          >
+            {/* title + meta */}
+            <div className='md:order-1'>
+              <h1
+                className={`m-0 text-white text-[18px] font-bold leading-snug overflow-hidden transition-[max-height] duration-200 motion-reduce:transition-none ${
+                  expanded ? 'max-h-[7rem] whitespace-normal' : 'max-h-[1.7rem] truncate'
+                } md:max-h-none md:whitespace-normal md:text-xl md:leading-snug md:line-clamp-2`}
+              >
+                {video.title}
+              </h1>
+
+              <p className='md:hidden m-0 mt-1.5 text-gray-400 text-[13px] truncate'>
+                {video.author} {likeCount} likes {viewsNumber} views {video.time}{' '}
+                <span className='text-white font-medium'>...more</span>
+              </p>
+            </div>
+
+            {/* description: inline part of the card on mobile, its own box on desktop.
+                The whole card is the tap target on mobile, so this box only takes
+                clicks from md up. */}
+            <div
+              onClick={isMobile ? undefined : toggleExpanded}
+              className={`mt-1.5 cursor-pointer md:order-3 md:mt-0 md:hover:bg-white/15 rounded-xl transition-colors duration-150 ${
+                expanded
+                  ? 'max-h-[80rem] opacity-100'
+                  : 'max-h-[2.7rem] opacity-95 md:max-h-none md:opacity-100'
+              } md:bg-white/10 md:p-3 overflow-hidden`}
+            >
+              {/* the bold views line is the desktop signature; on mobile the same
+                  data already sits in the meta line above */}
+              <p className='hidden md:block m-0 text-white text-sm font-semibold'>
+                {video.views} {video.time}
+              </p>
+              <p
+                className={`m-0 text-white text-sm whitespace-pre-line ${
+                  expanded ? '' : 'line-clamp-2'
+                }`}
+              >
+                {description}
+                {!expanded && <span className='font-semibold'> ...more</span>}
+              </p>
+              {expanded && (
+                <button
+                  type='button'
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    toggleExpanded()
+                  }}
+                  className='mt-1 text-white text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white rounded'
+                >
+                  Show less
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* ------------- Channel + actions ------------- */}
+          <div className='order-3 md:order-2 flex shrink-0 items-center gap-3 px-3 md:px-0 md:shrink'>
+            <div className='flex items-center gap-3 min-w-0 shrink-0'>
+              <Link
+                to='/channel/yash-mittal'
+                className='flex items-center gap-3 min-w-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white'
+              >
+                {video.profile && (
+                  <img
+                    src={video.profile}
+                    alt=''
+                    className='w-10 h-10 rounded-full object-cover shrink-0'
+                  />
+                )}
+                <div className='hidden md:block min-w-0'>
+                  <p className='m-0 text-white text-base font-medium leading-tight truncate'>
+                    {video.followChannelName}
+                  </p>
+                  <p className='m-0 text-gray-400 text-xs'>{followerNumber} subscribers</p>
+                </div>
+              </Link>
+
+              <button
+                type='button'
+                onClick={() => setSubscribed((s) => !s)}
+                aria-pressed={subscribed}
+                className={`h-9 px-4 shrink-0 rounded-full text-sm font-medium cursor-pointer transition-colors duration-150 motion-reduce:transition-none active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+                  subscribed
+                    ? 'bg-white/10 text-white hover:bg-white/20'
+                    : 'bg-white text-black hover:bg-white/90'
+                }`}
+              >
+                <i
+                  className={subscribed ? 'ri-notification-3-line' : 'ri-add-line'}
+                  aria-hidden='true'
+                />{' '}
+                {subscribed ? 'Subscribed' : 'Subscribe'}
+              </button>
+            </div>
+
+            {/* scrollable on narrow screens so the page never scrolls sideways */}
+            <div className='flex-1 min-w-0 flex items-center justify-end gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'>
+              <div className='flex items-center rounded-full bg-white/10 hover:bg-white/20 transition-colors duration-150 shrink-0'>
+                <button
+                  type='button'
+                  onClick={toggleLike}
+                  aria-pressed={vote.like}
+                  aria-label='Like'
+                  className={`h-9 px-3 md:px-4 flex items-center gap-1.5 rounded-l-full text-white text-sm font-medium cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+                    vote.like ? 'bg-white/20' : 'active:bg-white/25'
+                  }`}
+                >
+                  <i
+                    className={vote.like ? 'ri-thumb-up-fill' : 'ri-thumb-up-line'}
+                    aria-hidden='true'
+                  />
+                  <span>{likeCount}</span>
+                </button>
+                <span className='w-px h-5 bg-white/20' aria-hidden='true' />
+                <button
+                  type='button'
+                  onClick={toggleDislike}
+                  aria-pressed={vote.dislike}
+                  aria-label='Dislike'
+                  className={`h-9 px-3 md:px-4 flex items-center rounded-r-full text-white cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+                    vote.dislike ? 'bg-white/20' : 'active:bg-white/25'
+                  }`}
+                >
+                  <i
+                    className={vote.dislike ? 'ri-thumb-down-fill' : 'ri-thumb-down-line'}
+                    aria-hidden='true'
+                  />
+                </button>
+              </div>
+
+              <button type='button' onClick={onShare} aria-label='Share' className={PILL}>
+                <i className='ri-share-forward-line text-lg' aria-hidden='true' />
+                <span className='hidden md:inline'>Share</span>
+              </button>
+
+              <button
+                type='button'
+                onClick={() => setSaveOpen(true)}
+                aria-label={isSaved ? 'Saved' : 'Save'}
+                className={PILL}
+              >
+                <i
+                  className={isSaved ? 'ri-bookmark-fill' : 'ri-bookmark-line'}
+                  aria-hidden='true'
+                />
+                <span className='hidden md:inline'>{isSaved ? 'Saved' : 'Save'}</span>
+                {savedCount > 1 && (
+                  <span className='hidden md:inline text-gray-300'>({savedCount})</span>
+                )}
+              </button>
+
+      <button type='button' aria-label='Ask' className={PILL_DESKTOP}>
+        <i className='ri-question-line text-lg' aria-hidden='true' />
+        <span>Ask</span>
+      </button>
+
+              <button
+                type='button'
+                aria-label='Download'
+                className={PILL_DESKTOP}
+              >
+                <i className='ri-download-line text-lg' aria-hidden='true' />
+                <span>Download</span>
+              </button>
+
+              <button type='button' aria-label='More actions' className={`${ICON_BTN} bg-white/10 hover:bg-white/20`}>
+                <i className='ri-more-fill text-lg' aria-hidden='true' />
+              </button>
+            </div>
+          </div>
+
+          {/* ------------- Comments preview (mobile only) ------------- */}
+          <button
+            type='button'
+            onClick={() => setSheetOpen(true)}
+            aria-label={`Comments ${commentCount}. Open all comments`}
+            className='order-4 md:hidden mx-3 shrink-0 text-left rounded-xl bg-white/10 p-3 cursor-pointer active:bg-white/20 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white'
+          >
+            <span className='flex items-center justify-between gap-2'>
+              <span className='text-white text-[15px] font-medium'>
+                Comments <span className='text-gray-400'>{commentCount}</span>
+              </span>
+              <span className='flex items-center gap-1.5' aria-hidden='true'>
+                <span className='w-1.5 h-1.5 rounded-full bg-white' />
+                <span className='w-1.5 h-1.5 rounded-full bg-white/30' />
+              </span>
+            </span>
+
+            {latestComment && (
+              <span className='flex items-center gap-2.5 mt-2.5'>
+                <span
+                  className='w-8 h-8 rounded-full shrink-0 flex items-center justify-center text-white text-xs font-semibold'
+                  style={{ backgroundColor: latestComment.avatarColor || '#6b7280' }}
+                  aria-hidden='true'
+                >
+                  {latestComment.name.charAt(0)}
+                </span>
+                <span className='min-w-0'>
+                  <span className='block text-white text-[13px] font-bold'>
+                    {latestComment.name}
+                  </span>
+                  <span className='block text-white text-sm truncate'>{latestComment.text}</span>
+                </span>
+              </span>
+            )}
+          </button>
+
+          {/* ------------- Full comments (desktop only) ------------- */}
+          <div className='hidden md:block md:order-4'>
+            <div className='flex items-center justify-between gap-3 mb-5'>
+              <h3 className='m-0 text-white text-xl font-bold'>{commentCount} Comments</h3>
+              <button
+                type='button'
+                aria-label='Sort comments'
+                className='flex items-center gap-2 h-9 px-4 rounded-full bg-white/10 hover:bg-white/20 text-white text-sm font-medium cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white'
+              >
+                <i className='ri-arrow-down-s-line text-lg' aria-hidden='true' />
+                Sort by
+              </button>
+            </div>
+
+            <AddComment variant='desktop' avatar={video.profile} onAdd={addComment} />
+
+            <div className='flex flex-col gap-5 mt-6'>
+              {comments.map((comment) => (
+                <CommentRow
+                  key={comment.id}
+                  comment={comment}
+                  liked={Boolean(commentLikes[comment.id])}
+                  likeCount={
+                    (comment.likes ?? 0) + (commentLikes[comment.id] ? 1 : 0)
+                  }
+                  onToggleLike={toggleCommentLike}
+                />
+              ))}
+            </div>
+          </div>
+
+        </div>
       </div>
-    </div>
+
+      <SaveModal
+        open={saveOpen}
+        onClose={() => setSaveOpen(false)}
+        playlists={playlists}
+        onToggle={togglePlaylist}
+        onCreate={createPlaylist}
+        videoId={vid}
+      />
+
+      <CommentsSheet
+        open={sheetOpen}
+        onClose={() => setSheetOpen(false)}
+        comments={comments}
+        count={commentCount}
+        onAdd={addComment}
+        onToggleLike={toggleCommentLike}
+        likedIds={commentLikes}
+        avatar={video.profile}
+      />
+
+      {toast && (
+        <div
+          role='status'
+          className='fixed bottom-24 md:bottom-8 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-lg bg-white text-black text-sm font-medium shadow-lg'
+        >
+          {toast}
+        </div>
+      )}
+    </>
   )
 }
 
